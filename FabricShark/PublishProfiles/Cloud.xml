@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<PublishProfile xmlns="http://schemas.microsoft.com/2015/05/fabrictools">
+	<!-- Fill in your secure cluster endpoint and the cert that authenticates THIS deploy
+	     (separate from the mTLS client certs that gate the web UI at runtime). -->
+	<ClusterConnectionParameters ConnectionEndpoint="mycluster.region.cloudapp.azure.com:19000"
+	                             X509Credential="true"
+	                             ServerCertThumbprint=""
+	                             FindType="FindByThumbprint"
+	                             FindValue=""
+	                             StoreLocation="CurrentUser"
+	                             StoreName="My" />
+	<ApplicationParameterFile Path="..\ApplicationParameters\Cloud.xml" />
+	<CopyPackageParameters CompressPackage="true" />
+</PublishProfile>

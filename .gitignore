@@ -1,0 +1,6 @@
+bin/
+obj/
+pkg/
+.vs/
+*.user
+*.userosscache

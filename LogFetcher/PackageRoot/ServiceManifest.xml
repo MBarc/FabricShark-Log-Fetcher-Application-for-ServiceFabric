@@ -1,0 +1,63 @@
+<?xml version="1.0" encoding="utf-8"?>
+<ServiceManifest Name="LogFetcherPkg"
+                 Version="1.0.0"
+                 xmlns="http://schemas.microsoft.com/2011/01/fabric"
+                 xmlns:xsd="http://www.w3.org/2001/XMLSchema"
+                 xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+	<ServiceTypes>
+		<StatelessServiceType ServiceTypeName="LogFetcherType" />
+	</ServiceTypes>
+
+	<CodePackage Name="Code" Version="1.0.0">
+		<!-- Runs elevated (RunAsPolicy EntryPointType="All") before the main service to enable
+		     http.sys client-cert negotiation, which EndpointBindingPolicy does not. Idempotent
+		     and non-fatal; see Enable-ClientCertNegotiation.ps1. -->
+		<SetupEntryPoint>
+			<ExeHost>
+				<Program>Setup.bat</Program>
+				<WorkingFolder>CodePackage</WorkingFolder>
+			</ExeHost>
+		</SetupEntryPoint>
+		<EntryPoint>
+			<ExeHost>
+				<Program>LogFetcher.exe</Program>
+				<WorkingFolder>CodePackage</WorkingFolder>
+			</ExeHost>
+		</EntryPoint>
+		<!-- Defaults are intentionally safe: client certs required, but no allowlist, so the
+		     gate is fail-closed until the operator supplies thumbprints/issuers at deploy time
+		     via ApplicationManifest EnvironmentOverrides. -->
+		<EnvironmentVariables>
+			<EnvironmentVariable Name="FabricShark_RequireClientCert" Value="true" />
+			<EnvironmentVariable Name="FabricShark_AllowedClientCertThumbprints" Value="" />
+			<EnvironmentVariable Name="FabricShark_AllowedClientCertIssuers" Value="" />
+			<EnvironmentVariable Name="FabricShark_CaptureAutoStopSeconds" Value="600" />
+			<EnvironmentVariable Name="FabricShark_MaxBufferedEventsPerCapture" Value="50000" />
+			<EnvironmentVariable Name="FabricShark_MaxConcurrentCaptures" Value="3" />
+			<EnvironmentVariable Name="FabricShark_RedactSecrets" Value="true" />
+			<!-- How often a running log capture re-resolves the target's PIDs to follow a
+			     crash/restart. 0 disables (capture stays pinned to the PIDs present at start). -->
+			<EnvironmentVariable Name="FabricShark_RestartFollowSeconds" Value="15" />
+			<!-- Subject of this node's cert, used as the service identity for inter-node
+			     (coordinator/peer) calls during multi-node capture. Overridden to CertFindValue
+			     by ApplicationManifest. Empty = single-node capture only. -->
+			<EnvironmentVariable Name="FabricShark_PeerCertSubject" Value="" />
+			<!-- Friendly cluster name for the browser tab title; falls back to the node FQDN if blank. -->
+			<EnvironmentVariable Name="FabricShark_ClusterName" Value="" />
+			<!-- Network (packet) capture via pktmon. Off-switch + volume guards. Headers-only
+			     truncation length captures L2-L4 headers but not payload. -->
+			<EnvironmentVariable Name="FabricShark_EnableNetworkCapture" Value="true" />
+			<EnvironmentVariable Name="FabricShark_NetworkCaptureMaxFileMB" Value="200" />
+			<EnvironmentVariable Name="FabricShark_NetworkHeadersOnlyBytes" Value="128" />
+		</EnvironmentVariables>
+	</CodePackage>
+
+	<Resources>
+		<Endpoints>
+			<!-- Port 8443 (not 443) so FabricShark can run alongside the HealthMonitoring
+			     dashboard on the same node without an http.sys binding collision. The TLS
+			     cert is bound to this port by EndpointBindingPolicy in ApplicationManifest. -->
+			<Endpoint Name="ServiceEndpoint" Type="Input" Protocol="https" Port="8443" />
+		</Endpoints>
+	</Resources>
+</ServiceManifest>

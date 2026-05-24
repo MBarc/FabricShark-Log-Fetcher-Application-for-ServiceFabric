@@ -1,0 +1,88 @@
+<?xml version="1.0" encoding="utf-8"?>
+<ApplicationManifest xmlns:xsd="http://www.w3.org/2001/XMLSchema"
+                     xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+                     ApplicationTypeName="FabricSharkType"
+                     ApplicationTypeVersion="1.0.0"
+                     xmlns="http://schemas.microsoft.com/2011/01/fabric">
+  <Parameters>
+    <Parameter Name="LogFetcher_InstanceCount" DefaultValue="-1" />
+    <Parameter Name="ClusterName" DefaultValue="" />
+
+    <!-- Subject (CN) of the TLS server cert bound to the dashboard's HTTPS endpoint. SF
+         substring-matches this against certs in LocalMachine\My. Pass at deploy time via
+         -CertFindValue. Defaults empty so deployment fails fast if the operator forgets. -->
+    <Parameter Name="CertFindValue" DefaultValue="" />
+
+    <!-- mTLS allowlist. At least one of thumbprints/issuers MUST be set, or the gate is
+         fail-closed and denies everyone. Thumbprints accept spaces/colons/any case. -->
+    <Parameter Name="RequireClientCert" DefaultValue="true" />
+    <Parameter Name="AllowedClientCertThumbprints" DefaultValue="" />
+    <Parameter Name="AllowedClientCertIssuers" DefaultValue="" />
+
+    <!-- Safety rails. Auto-stop bounds a forgotten capture; buffer/concurrency bound RAM. -->
+    <Parameter Name="CaptureAutoStopSeconds" DefaultValue="600" />
+    <Parameter Name="MaxBufferedEventsPerCapture" DefaultValue="50000" />
+    <Parameter Name="MaxConcurrentCaptures" DefaultValue="3" />
+    <Parameter Name="RedactSecrets" DefaultValue="true" />
+    <Parameter Name="RestartFollowSeconds" DefaultValue="15" />
+
+    <!-- Network (packet) capture via pktmon. -->
+    <Parameter Name="EnableNetworkCapture" DefaultValue="true" />
+    <Parameter Name="NetworkCaptureMaxFileMB" DefaultValue="200" />
+    <Parameter Name="NetworkHeadersOnlyBytes" DefaultValue="128" />
+  </Parameters>
+
+  <ServiceManifestImport>
+    <ServiceManifestRef ServiceManifestName="LogFetcherPkg" ServiceManifestVersion="1.0.0" />
+
+    <EnvironmentOverrides CodePackageRef="Code">
+      <EnvironmentVariable Name="FabricShark_ClusterName" Value="[ClusterName]" />
+      <EnvironmentVariable Name="FabricShark_RequireClientCert" Value="[RequireClientCert]" />
+      <EnvironmentVariable Name="FabricShark_AllowedClientCertThumbprints" Value="[AllowedClientCertThumbprints]" />
+      <EnvironmentVariable Name="FabricShark_AllowedClientCertIssuers" Value="[AllowedClientCertIssuers]" />
+      <EnvironmentVariable Name="FabricShark_CaptureAutoStopSeconds" Value="[CaptureAutoStopSeconds]" />
+      <EnvironmentVariable Name="FabricShark_MaxBufferedEventsPerCapture" Value="[MaxBufferedEventsPerCapture]" />
+      <EnvironmentVariable Name="FabricShark_MaxConcurrentCaptures" Value="[MaxConcurrentCaptures]" />
+      <EnvironmentVariable Name="FabricShark_RedactSecrets" Value="[RedactSecrets]" />
+      <EnvironmentVariable Name="FabricShark_RestartFollowSeconds" Value="[RestartFollowSeconds]" />
+      <!-- Reuse the node's TLS server cert as the inter-node service identity for multi-node
+           capture fan-out. The same cert is deployed cluster-wide, so peers recognize each
+           other by it. -->
+      <EnvironmentVariable Name="FabricShark_PeerCertSubject" Value="[CertFindValue]" />
+      <EnvironmentVariable Name="FabricShark_EnableNetworkCapture" Value="[EnableNetworkCapture]" />
+      <EnvironmentVariable Name="FabricShark_NetworkCaptureMaxFileMB" Value="[NetworkCaptureMaxFileMB]" />
+      <EnvironmentVariable Name="FabricShark_NetworkHeadersOnlyBytes" Value="[NetworkHeadersOnlyBytes]" />
+    </EnvironmentOverrides>
+
+    <Policies>
+      <!-- Required: opening a real-time ETW session needs elevated privileges, and the
+           SetupEntryPoint needs them for netsh. LocalSystem has them; EntryPointType="All"
+           applies to both setup and main. This is the central security tradeoff - see README. -->
+      <RunAsPolicy CodePackageRef="Code" UserRef="SystemUser" EntryPointType="All" />
+      <!-- Binds the server TLS cert to ServiceEndpoint; SF runs `netsh http add sslcert`
+           on activation and grants the run-as identity access to the private key. -->
+      <EndpointBindingPolicy EndpointRef="ServiceEndpoint" CertificateRef="DashboardCert" />
+    </Policies>
+  </ServiceManifestImport>
+
+  <DefaultServices>
+    <Service Name="LogFetcher" ServicePackageActivationMode="ExclusiveProcess">
+      <StatelessService ServiceTypeName="LogFetcherType" InstanceCount="[LogFetcher_InstanceCount]">
+        <SingletonPartition />
+      </StatelessService>
+    </Service>
+  </DefaultServices>
+
+  <Principals>
+    <Users>
+      <User Name="SystemUser" AccountType="LocalSystem" />
+    </Users>
+  </Principals>
+
+  <Certificates>
+    <EndpointCertificate Name="DashboardCert"
+                         X509FindType="FindBySubjectName"
+                         X509FindValue="[CertFindValue]"
+                         X509StoreName="My" />
+  </Certificates>
+</ApplicationManifest>

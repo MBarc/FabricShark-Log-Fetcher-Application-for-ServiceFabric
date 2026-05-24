@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Application xmlns:xsd="http://www.w3.org/2001/XMLSchema" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" Name="fabric:/FabricShark" xmlns="http://schemas.microsoft.com/2011/01/fabric">
+  <Parameters>
+    <Parameter Name="LogFetcher_InstanceCount" Value="1" />
+    <!-- One-box dev cluster ships a 'localhost' cert in LocalMachine\My. -->
+    <Parameter Name="CertFindValue" Value="localhost" />
+    <!-- Local dev convenience only: no client-cert plumbing on a one-box. NEVER ship this
+         to a real cluster - Cloud.xml keeps the mTLS gate on and fail-closed. -->
+    <Parameter Name="RequireClientCert" Value="false" />
+  </Parameters>
+</Application>

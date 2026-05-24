@@ -1,0 +1,35 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+	<PropertyGroup>
+		<OutputType>Exe</OutputType>
+		<TargetFramework>net10.0-windows</TargetFramework>
+		<IsServiceFabricServiceProject>true</IsServiceFabricServiceProject>
+		<ServerGarbageCollection>true</ServerGarbageCollection>
+		<RuntimeIdentifier>win-x64</RuntimeIdentifier>
+		<SelfContained>true</SelfContained>
+		<Nullable>disable</Nullable>
+		<UseRazorBuildServer>false</UseRazorBuildServer>
+		<EnableDefaultItems>false</EnableDefaultItems>
+	</PropertyGroup>
+
+	<ItemGroup>
+		<Compile Include="**/*.cs" Exclude="bin/**;obj/**" />
+	</ItemGroup>
+
+	<!-- SetupEntryPoint scripts: copied into the code package so SF can run them on activation. -->
+	<ItemGroup>
+		<None Include="Setup.bat" CopyToOutputDirectory="PreserveNewest" />
+		<None Include="Enable-ClientCertNegotiation.ps1" CopyToOutputDirectory="PreserveNewest" />
+	</ItemGroup>
+
+	<ItemGroup>
+		<PackageReference Include="Microsoft.ServiceFabric.Services" Version="6.0.1017" />
+		<!-- Real-time ETW capture. Floating 3.1.* so we pick up the latest serviced
+		     patch; TraceEvent is Windows-only, which matches our win-x64 RID. -->
+		<PackageReference Include="Microsoft.Diagnostics.Tracing.TraceEvent" Version="3.1.*" />
+		<!-- Windows Event Log reading (System.Diagnostics.Eventing.Reader) for the Event Log
+		     capture source: .NET crashes + SF runtime errors that real-time ETW can't see. -->
+		<PackageReference Include="System.Diagnostics.EventLog" Version="9.0.*" />
+	</ItemGroup>
+
+</Project>
