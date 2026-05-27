@@ -44,6 +44,14 @@
 			<EnvironmentVariable Name="FabricShark_PeerCertSubject" Value="" />
 			<!-- Friendly cluster name for the browser tab title; falls back to the node FQDN if blank. -->
 			<EnvironmentVariable Name="FabricShark_ClusterName" Value="" />
+			<!-- Set when fronting FabricShark with the SF reverse proxy (https://host:19081/FabricShark/LogFetcher/...).
+			     PublicPathBase: the URL prefix emitted in links; blank = derive from the service's own
+			     Fabric name (which is exactly the proxy path). ReverseProxyCert*: identity of the proxy,
+			     so the forwarded X-Client-Certificate header is trusted only from it. Blank = not behind
+			     a proxy (direct mTLS only). -->
+			<EnvironmentVariable Name="FabricShark_PublicPathBase" Value="" />
+			<EnvironmentVariable Name="FabricShark_ReverseProxyCertThumbprints" Value="" />
+			<EnvironmentVariable Name="FabricShark_ReverseProxyCertSubject" Value="" />
 			<!-- Network (packet) capture via pktmon. Off-switch + volume guards. Headers-only
 			     truncation length captures L2-L4 headers but not payload. -->
 			<EnvironmentVariable Name="FabricShark_EnableNetworkCapture" Value="true" />

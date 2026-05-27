@@ -46,6 +46,23 @@ namespace LogFetcher
         // override. Empty disables cross-node fan-out (single-node capture still works).
         public string PeerCertSubject { get; private set; }
 
+        // Public URL prefix the app is reached under when behind the SF reverse proxy (e.g.
+        // "/FabricShark/LogFetcher" for https://host:19081/FabricShark/LogFetcher/...). The proxy
+        // strips it before forwarding, so the app sees root-relative paths inbound, but every link
+        // it emits must carry it. Empty => derive from the service's own Fabric name (which is
+        // exactly the proxy path); set only to override. Empty + no service name = direct access.
+        public string PublicPathBase { get; private set; }
+
+        // Identity of the SF reverse proxy, for authenticating the proxy->service hop. With
+        // ForwardClientCertificate=true the proxy terminates TLS and forwards the human's cert in
+        // the X-Client-Certificate header; that header is trusted ONLY when the connection presents
+        // the proxy's own cert matching one of these. Thumbprint pin is strongest; the subject (CN
+        // substring) match is the convenient default when the proxy cert is the cluster cert. Both
+        // empty => no forwarded header is ever trusted (fail-closed behind a proxy); direct
+        // connections still authenticate normally.
+        public IReadOnlyCollection<string> ReverseProxyThumbprints { get; private set; }
+        public string ReverseProxyCertSubject { get; private set; }
+
         public static FabricSharkConfig FromEnvironment()
         {
             return new FabricSharkConfig
@@ -64,6 +81,9 @@ namespace LogFetcher
                 EnableNetworkCapture = Bool("FabricShark_EnableNetworkCapture", true),
                 NetworkCaptureMaxFileMB = Int("FabricShark_NetworkCaptureMaxFileMB", 200, min: 10, max: 8192),
                 NetworkHeadersOnlyBytes = Int("FabricShark_NetworkHeadersOnlyBytes", 128, min: 0, max: 65535),
+                PublicPathBase = (Get("FabricShark_PublicPathBase") ?? "").Trim(),
+                ReverseProxyThumbprints = NormalizedThumbprints(Get("FabricShark_ReverseProxyCertThumbprints")),
+                ReverseProxyCertSubject = (Get("FabricShark_ReverseProxyCertSubject") ?? "").Trim(),
             };
         }
 

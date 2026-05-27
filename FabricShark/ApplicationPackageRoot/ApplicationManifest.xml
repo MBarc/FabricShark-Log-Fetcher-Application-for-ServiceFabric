@@ -30,6 +30,14 @@
     <Parameter Name="EnableNetworkCapture" DefaultValue="true" />
     <Parameter Name="NetworkCaptureMaxFileMB" DefaultValue="200" />
     <Parameter Name="NetworkHeadersOnlyBytes" DefaultValue="128" />
+
+    <!-- Reverse-proxy fronting (optional; for https://host:19081/FabricShark/LogFetcher/...). Leave
+         PublicPathBase blank to auto-derive the prefix from the service's Fabric name. To accept the
+         proxy's forwarded client cert, name the cluster's reverseProxyCertificate here (thumbprint
+         preferred, else subject/CN); both blank = direct mTLS only, forwarded headers rejected. -->
+    <Parameter Name="PublicPathBase" DefaultValue="" />
+    <Parameter Name="ReverseProxyCertThumbprints" DefaultValue="" />
+    <Parameter Name="ReverseProxyCertSubject" DefaultValue="" />
   </Parameters>
 
   <ServiceManifestImport>
@@ -52,6 +60,9 @@
       <EnvironmentVariable Name="FabricShark_EnableNetworkCapture" Value="[EnableNetworkCapture]" />
       <EnvironmentVariable Name="FabricShark_NetworkCaptureMaxFileMB" Value="[NetworkCaptureMaxFileMB]" />
       <EnvironmentVariable Name="FabricShark_NetworkHeadersOnlyBytes" Value="[NetworkHeadersOnlyBytes]" />
+      <EnvironmentVariable Name="FabricShark_PublicPathBase" Value="[PublicPathBase]" />
+      <EnvironmentVariable Name="FabricShark_ReverseProxyCertThumbprints" Value="[ReverseProxyCertThumbprints]" />
+      <EnvironmentVariable Name="FabricShark_ReverseProxyCertSubject" Value="[ReverseProxyCertSubject]" />
     </EnvironmentOverrides>
 
     <Policies>

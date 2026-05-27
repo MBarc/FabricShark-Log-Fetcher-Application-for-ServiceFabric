@@ -218,6 +218,33 @@ Unregister-ServiceFabricApplicationType -ApplicationTypeName FabricSharkType `
 | `EnableNetworkCapture` | `true` | Allow pktmon packet capture. |
 | `NetworkCaptureMaxFileMB` | `200` | Per-node packet capture file cap. |
 | `NetworkHeadersOnlyBytes` | `128` | Truncation length for headers-only packets. |
+| `PublicPathBase` | _(empty)_ | URL prefix when behind the reverse proxy; empty auto-derives it from the service's Fabric name. |
+| `ReverseProxyCertThumbprints` | _(empty)_ | Pinned thumbprint(s) of the reverse-proxy cert whose forwarded client cert is trusted. |
+| `ReverseProxyCertSubject` | _(empty)_ | Subject/CN substring of the reverse-proxy cert (alternative to pinning). |
+
+## Behind the Service Fabric reverse proxy
+
+To reach FabricShark on a shared port instead of `:8443`, front it with the
+[SF reverse proxy](https://learn.microsoft.com/en-us/azure/service-fabric/service-fabric-reverseproxy-setup)
+(default port **19081**), which routes by a fixed path:
+
+```
+https://<node>:19081/FabricShark/LogFetcher/fabricshark-dashboard
+```
+
+The proxy terminates TLS, so for the mTLS gate to keep working:
+
+1. **Forward the client cert** — set `ForwardClientCertificate=true` in the cluster manifest's
+   `ApplicationGateway/Http` section. The proxy forwards the browser's cert in the
+   `X-Client-Certificate` header; the gate reads it from there instead of the TLS connection.
+2. **Name the proxy** — set `ReverseProxyCertThumbprints` (preferred) or `ReverseProxyCertSubject`
+   to the cluster's `reverseProxyCertificate`. The forwarded header is trusted **only** on a
+   connection presenting that cert; otherwise it is rejected as a spoof, and `/internal/*` peer
+   routes refuse proxied requests outright. Leave both blank and FabricShark stays direct-only,
+   rejecting any forwarded header.
+
+`PublicPathBase` normally needs no value: emitted links auto-derive the `/FabricShark/LogFetcher`
+prefix from the service name.
 
 ## Roadmap
 

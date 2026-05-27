@@ -67,6 +67,12 @@ namespace LogFetcher
             // manifest (e.g. "DevCluster"), else fall back to identifying by node.
             WebUi.ClusterName = ResolveClusterName(_config, ctx, _fabricClient);
 
+            // URL prefix the browser reaches us under. Behind the SF reverse proxy this is the
+            // service's Fabric path (fabric:/FabricShark/LogFetcher -> "/FabricShark/LogFetcher");
+            // the app's emitted links carry it so they round-trip back through the proxy. Direct
+            // access keeps it empty via the operator override.
+            WebUi.PathBase = ResolvePathBase(_config, ctx);
+
             int ownPid = Environment.ProcessId;
             _captures = new CaptureManager(_config, ownPid, msg => ServiceEventSource.Current.Message(msg));
             _net = new NetworkCaptureManager(_config, _ctx.CodePackageActivationContext.WorkDirectory,
@@ -108,6 +114,20 @@ namespace LogFetcher
             }
 
             return ctx.NodeContext?.IPAddressOrFQDN ?? Environment.MachineName;
+        }
+
+        // The public URL prefix for emitted links. Precedence: explicit FabricShark_PublicPathBase
+        // override -> the service's own Fabric name path (which is exactly the SF reverse-proxy
+        // prefix, e.g. fabric:/FabricShark/LogFetcher -> "/FabricShark/LogFetcher") -> empty (direct
+        // access). Normalized to a leading slash and no trailing slash; "" means "served at root".
+        private static string ResolvePathBase(FabricSharkConfig config, StatelessServiceContext ctx)
+        {
+            var raw = !string.IsNullOrWhiteSpace(config.PublicPathBase)
+                ? config.PublicPathBase
+                : ctx.ServiceName?.AbsolutePath;
+
+            raw = (raw ?? "").Trim().Trim('/');
+            return raw.Length == 0 ? "" : "/" + raw;
         }
 
         public Task<string> OpenAsync(CancellationToken cancellationToken)
@@ -240,7 +260,7 @@ namespace LogFetcher
             {
                 case "/":
                     // Root no longer serves the page; forward to the canonical URL.
-                    context.Response.Redirect("/fabricshark-dashboard");
+                    context.Response.Redirect(WebUi.PathBase + "/fabricshark-dashboard");
                     context.Response.Close();
                     return;
                 case "/fabricshark":
@@ -346,7 +366,7 @@ namespace LogFetcher
             if (type == "network")
             {
                 await Task.WhenAll(selected.Select(node => NetStartOnNode(node, group, app, addrs)));
-                context.Response.Redirect($"/netcapture?group={group:N}&app={appParam}&nodes={nodesParam}");
+                context.Response.Redirect($"{WebUi.PathBase}/netcapture?group={group:N}&app={appParam}&nodes={nodesParam}");
                 context.Response.Close();
                 return;
             }
@@ -361,7 +381,7 @@ namespace LogFetcher
                 await StartOnNode(node, group, app, levelStr, levels, addrs, auth.Subject, src);
                 if (etl) await EtlStartOnNode(node, group, app, addrs);
             }));
-            context.Response.Redirect($"/capture?group={group:N}&app={appParam}&nodes={nodesParam}&level={Uri.EscapeDataString(levelStr)}&type={Uri.EscapeDataString(src)}&etl={(etl ? "true" : "false")}");
+            context.Response.Redirect($"{WebUi.PathBase}/capture?group={group:N}&app={appParam}&nodes={nodesParam}&level={Uri.EscapeDataString(levelStr)}&type={Uri.EscapeDataString(src)}&etl={(etl ? "true" : "false")}");
             context.Response.Close();
         }
 
@@ -541,7 +561,7 @@ namespace LogFetcher
                     catch (Exception ex) { ServiceEventSource.Current.Message($"stop fan-out to {node} failed: {ex.Message}"); }
                 }));
             }
-            context.Response.Redirect($"/capture?group={group:N}&app={Uri.EscapeDataString(appStr ?? "")}&nodes={Uri.EscapeDataString(string.Join(",", nodes))}&level={Uri.EscapeDataString(levelStr)}&type={Uri.EscapeDataString(type)}&etl={(etl ? "true" : "false")}");
+            context.Response.Redirect($"{WebUi.PathBase}/capture?group={group:N}&app={Uri.EscapeDataString(appStr ?? "")}&nodes={Uri.EscapeDataString(string.Join(",", nodes))}&level={Uri.EscapeDataString(levelStr)}&type={Uri.EscapeDataString(type)}&etl={(etl ? "true" : "false")}");
             context.Response.Close();
         }
 
@@ -723,7 +743,7 @@ namespace LogFetcher
                     catch (Exception ex) { ServiceEventSource.Current.Message($"net stop fan-out to {node} failed: {ex.Message}"); }
                 }));
             }
-            context.Response.Redirect($"/netcapture?group={group:N}&app={Uri.EscapeDataString(appStr ?? "")}&nodes={Uri.EscapeDataString(string.Join(",", nodes))}");
+            context.Response.Redirect($"{WebUi.PathBase}/netcapture?group={group:N}&app={Uri.EscapeDataString(appStr ?? "")}&nodes={Uri.EscapeDataString(string.Join(",", nodes))}");
             context.Response.Close();
         }
 
@@ -901,7 +921,7 @@ namespace LogFetcher
                     catch (Exception ex) { ServiceEventSource.Current.Message($"etl stop fan-out to {node} failed: {ex.Message}"); }
                 }));
             }
-            context.Response.Redirect($"/etlcapture?group={group:N}&app={Uri.EscapeDataString(appStr ?? "")}&nodes={Uri.EscapeDataString(string.Join(",", nodes))}");
+            context.Response.Redirect($"{WebUi.PathBase}/etlcapture?group={group:N}&app={Uri.EscapeDataString(appStr ?? "")}&nodes={Uri.EscapeDataString(string.Join(",", nodes))}");
             context.Response.Close();
         }
 

@@ -20,6 +20,12 @@ namespace LogFetcher
         // Cluster identity shown in every tab title; set once at startup by the listener.
         public static string ClusterName = "";
 
+        // Public URL prefix the app is served under (e.g. "/FabricShark/LogFetcher" behind the SF
+        // reverse proxy, or "" at the root). Set once at startup by the listener. Emitted as a
+        // <base href> so every relative link/form/fetch below resolves under it regardless of the
+        // current route's depth — the one knob that makes the UI prefix-correct behind the proxy.
+        public static string PathBase = "";
+
         // The real Service Fabric orange-hexagon logo (favicon.png, 24x24, transparent background),
         // as served by the local Service Fabric Explorer at :19080. Embedded as a base64 PNG data
         // URI and reused for BOTH the browser-tab favicon and the command-bar brand mark, so the
@@ -43,16 +49,16 @@ function tleaf(text, muted){
 }
 (function(){
   document.querySelectorAll('.tree-row.leaf[data-path]').forEach(function(a){
-    if(a.getAttribute('data-path') === location.pathname) a.classList.add('active');
+    if(location.pathname.endsWith(a.getAttribute('data-path'))) a.classList.add('active');
   });
   var c = document.getElementById('app-tree'); if(!c) return;
-  fetch('/api/apps',{cache:'no-store'}).then(function(r){ return r.json(); }).then(function(apps){
+  fetch('api/apps',{cache:'no-store'}).then(function(r){ return r.json(); }).then(function(apps){
     c.innerHTML = '';
     if(!apps || !apps.length){ c.appendChild(tleaf('(none)', true)); return; }
     var q = decodeURIComponent(location.search);
     apps.forEach(function(a){
       var link = document.createElement('a'); link.className = 'tree-row leaf';
-      link.href = '/capture/new?app=' + encodeURIComponent(a.name);
+      link.href = 'capture/new?app=' + encodeURIComponent(a.name);
       var sp = document.createElement('span'); sp.className = 'cspc'; link.appendChild(sp);
       var ic = document.createElement('span'); ic.className = 'tico'; ic.textContent = '▢'; link.appendChild(ic);
       var lb = document.createElement('span'); lb.className = 'tlabel'; lb.textContent = a.shortName; link.appendChild(lb);
@@ -65,6 +71,10 @@ function tleaf(text, muted){
 
         // HTML-encode arbitrary text for element content / attribute values.
         public static string H(object value) => WebUtility.HtmlEncode(value?.ToString() ?? string.Empty);
+
+        // <base> so every relative link/form/fetch resolves under the public prefix. Always ends in
+        // a slash ("/FabricShark/LogFetcher/" or "/"), which is what relative resolution needs.
+        private static string BaseTag() => $"<base href='{H((PathBase ?? "").TrimEnd('/') + "/")}'>";
 
         // Encode for a JavaScript string literal inside an HTML attribute (e.g. onclick).
         public static string J(object value)
@@ -82,6 +92,7 @@ function tleaf(text, muted){
 <head>
     <meta charset='UTF-8'>
     <meta name='viewport' content='width=device-width, initial-scale=1.0'>
+    {BaseTag()}
     <title>{ProductName}{(string.IsNullOrEmpty(ClusterName) ? "" : " | " + H(ClusterName))}</title>
     {FaviconLink}
     <style>{Styles()}</style>
@@ -98,7 +109,7 @@ function tleaf(text, muted){
                 <div class='tree-node'>
                     <div class='tree-row twist' onclick='tgl(this)'><span class='chev'>▾</span><span class='tico'>⬡</span><span class='tlabel'>Service Fabric Cluster</span></div>
                     <div class='tree-children'>
-                        <a class='tree-row leaf' data-path='/fabricshark-dashboard' href='/fabricshark-dashboard'><span class='cspc'></span><span class='tico'>▦</span><span class='tlabel'>Dashboard</span></a>
+                        <a class='tree-row leaf' data-path='/fabricshark-dashboard' href='fabricshark-dashboard'><span class='cspc'></span><span class='tico'>▦</span><span class='tlabel'>Dashboard</span></a>
                         <div class='tree-node'>
                             <div class='tree-row twist' onclick='tgl(this)'><span class='chev'>▾</span><span class='tico'>≣</span><span class='tlabel'>Applications</span></div>
                             <div class='tree-children' id='app-tree'><div class='tree-row leaf muted'><span class='cspc'></span><span class='tlabel'>Loading…</span></div></div>
@@ -134,7 +145,7 @@ function tleaf(text, muted){
             <p class='hero-lead'>Pick the application your AppDev team is troubleshooting, choose which nodes to
             tap, then have them reproduce the issue. Events stream in live, merged across nodes, and can be exported.</p>
             <div class='hero-actions'>
-                <a class='btn btn-lg' href='/apps'>Choose an application →</a>
+                <a class='btn btn-lg' href='apps'>Choose an application →</a>
             </div>
             <p class='hero-meta'>Coordinating from node <strong>{H(nodeName)}</strong> · cluster <strong>{H(cluster)}</strong></p>
         </section>
@@ -176,7 +187,7 @@ function tleaf(text, muted){
                     var name = a.ApplicationName?.ToString() ?? "";
                     var shortName = name.Replace("fabric:/", "");
                     return $@"
-                    <a class='app-row' href='/capture/new?app={Uri.EscapeDataString(name)}'>
+                    <a class='app-row' href='capture/new?app={Uri.EscapeDataString(name)}'>
                         <div class='app-main'>
                             <div class='app-name'>{H(shortName)}</div>
                             <div class='app-meta'>{H(a.TypeName)} v{H(a.TypeVersion)} ·
@@ -194,7 +205,7 @@ function tleaf(text, muted){
             nodes to capture from.</p>
             <div class='app-list'>{rows}</div>
         </div>
-        <a class='btn-secondary' href='/'>← Back</a>");
+        <a class='btn-secondary' href='fabricshark-dashboard'>← Back</a>");
         }
 
         public static string NewCapturePage(Uri app, Dictionary<string, int> placement, Dictionary<string, string> addrs, string nodeName, bool networkEnabled)
@@ -247,7 +258,7 @@ function tleaf(text, muted){
         <div class='card'>
             <h2>Capture · {H(shortName)}</h2>
             {(fellBack ? "<div class='banner'>Replica placement could not be resolved; showing all cluster nodes. Pick the node(s) where the app runs.</div>" : "")}
-            <form method='post' action='/capture/start'>
+            <form method='post' action='capture/start'>
                 <input type='hidden' name='app' value='{H(appStr)}' />
                 {typeChooser}
                 <h3>Nodes to capture</h3>
@@ -282,7 +293,7 @@ function tleaf(text, muted){
                 </div>
             </form>
         </div>
-        <a class='btn-secondary' href='/apps'>← Applications</a>
+        <a class='btn-secondary' href='apps'>← Applications</a>
         <script>
         function showOpts(){{
             var sel = document.querySelector(""input[name='type']:checked"");
@@ -330,7 +341,7 @@ function tleaf(text, muted){
             </div>
             <div class='controls'>
                 <button class='btn-secondary' id='pausebtn' type='button' onclick='togglePause()'>⏸ Pause view</button>
-                <form id='stopform' method='post' action='/capture/stop' style='display:inline'>
+                <form id='stopform' method='post' action='capture/stop' style='display:inline'>
                     <input type='hidden' name='group' value='{groupHex}' />
                     <input type='hidden' name='app' value='{H(appStr)}' />
                     <input type='hidden' name='nodes' value='{H(nodesCsv)}' />
@@ -339,7 +350,7 @@ function tleaf(text, muted){
                     <input type='hidden' name='etl' value='{etlVal}' />
                     <button class='btn-danger' type='submit'>■ Stop capture (all nodes)</button>
                 </form>
-                <form id='startform' method='post' action='/capture/start' style='display:none'>
+                <form id='startform' method='post' action='capture/start' style='display:none'>
                     <input type='hidden' name='app' value='{H(appStr)}' />
                     <input type='hidden' name='level' value='{H(level)}' />
                     <input type='hidden' name='type' value='{H(type)}' />
@@ -347,9 +358,9 @@ function tleaf(text, muted){
                     {nodeInputs}
                     <button class='btn' type='submit'>▶ Start capture</button>
                 </form>
-                <a class='btn-secondary' href='/capture/export?group={groupHex}&amp;app={appEsc}&amp;nodes={nodesEsc}&amp;format=txt'>⬇ .txt</a>
-                <a class='btn-secondary' href='/capture/export?group={groupHex}&amp;app={appEsc}&amp;nodes={nodesEsc}&amp;format=json'>⬇ .json</a>
-                <a class='btn-secondary' href='/capture/export?group={groupHex}&amp;app={appEsc}&amp;nodes={nodesEsc}&amp;format=csv'>⬇ .csv</a>
+                <a class='btn-secondary' href='capture/export?group={groupHex}&amp;app={appEsc}&amp;nodes={nodesEsc}&amp;format=txt'>⬇ .txt</a>
+                <a class='btn-secondary' href='capture/export?group={groupHex}&amp;app={appEsc}&amp;nodes={nodesEsc}&amp;format=json'>⬇ .json</a>
+                <a class='btn-secondary' href='capture/export?group={groupHex}&amp;app={appEsc}&amp;nodes={nodesEsc}&amp;format=csv'>⬇ .csv</a>
                 <button class='btn-secondary' type='button' onclick='clearView()'>Clear view</button>
             </div>
         </div>
@@ -382,7 +393,7 @@ function tleaf(text, muted){
             </table>
             <div id='empty' class='no-items'>Waiting for events… have the AppDev team reproduce the issue now.</div>
         </div>
-        <a class='btn-secondary' href='/apps'>← Applications</a>";
+        <a class='btn-secondary' href='apps'>← Applications</a>";
 
             return Layout("Capture", body, extraBodyEnd: $"<script>{js}</script>");
         }
@@ -418,13 +429,13 @@ function tleaf(text, muted){
                 <div><div class='stat-label'>Auto-stop in</div><div class='stat-val' id='autostop'>-</div></div>
             </div>
             <div class='controls'>
-                <form id='stopform' method='post' action='/netcapture/stop' style='display:inline'>
+                <form id='stopform' method='post' action='netcapture/stop' style='display:inline'>
                     <input type='hidden' name='group' value='{groupHex}' />
                     <input type='hidden' name='app' value='{H(appStr)}' />
                     <input type='hidden' name='nodes' value='{H(nodesCsv)}' />
                     <button class='btn-danger' type='submit'>■ Stop capture (all nodes)</button>
                 </form>
-                <form id='startform' method='post' action='/capture/start' style='display:none'>
+                <form id='startform' method='post' action='capture/start' style='display:none'>
                     <input type='hidden' name='app' value='{H(appStr)}' />
                     <input type='hidden' name='type' value='network' />
                     {nodeInputs}
@@ -438,7 +449,7 @@ function tleaf(text, muted){
             <h3>Per-node capture</h3>
             <div id='nodes' class='placement'></div>
         </div>
-        <a class='btn-secondary' href='/apps'>← Applications</a>";
+        <a class='btn-secondary' href='apps'>← Applications</a>";
 
             return Layout("Network capture", body, extraBodyEnd: $"<script>{js}</script>");
         }
@@ -472,13 +483,13 @@ function tleaf(text, muted){
                 <div><div class='stat-label'>Auto-stop in</div><div class='stat-val' id='autostop'>-</div></div>
             </div>
             <div class='controls'>
-                <form id='stopform' method='post' action='/etlcapture/stop' style='display:inline'>
+                <form id='stopform' method='post' action='etlcapture/stop' style='display:inline'>
                     <input type='hidden' name='group' value='{groupHex}' />
                     <input type='hidden' name='app' value='{H(appStr)}' />
                     <input type='hidden' name='nodes' value='{H(nodesCsv)}' />
                     <button class='btn-danger' type='submit'>■ Stop recording (all nodes)</button>
                 </form>
-                <form id='startform' method='post' action='/capture/start' style='display:none'>
+                <form id='startform' method='post' action='capture/start' style='display:none'>
                     <input type='hidden' name='app' value='{H(appStr)}' />
                     <input type='hidden' name='type' value='etl' />
                     {nodeInputs}
@@ -492,7 +503,7 @@ function tleaf(text, muted){
             <h3>Per-node recording</h3>
             <div id='nodes' class='placement'></div>
         </div>
-        <a class='btn-secondary' href='/apps'>← Applications</a>";
+        <a class='btn-secondary' href='apps'>← Applications</a>";
 
             return Layout("ETL recording", body, extraBodyEnd: $"<script>{js}</script>");
         }
@@ -503,7 +514,7 @@ function tleaf(text, muted){
         <div class='card'>
             <h2>{H(title)}</h2>
             <div class='banner err'>{H(safeDetail)}</div>
-            <a class='btn-secondary' href='/'>← Home</a>
+            <a class='btn-secondary' href='fabricshark-dashboard'>← Home</a>
         </div>");
         }
 
@@ -588,7 +599,7 @@ function onFilterChange(){ clearTimeout(debounce); debounce = setTimeout(renderA
 
 async function poll(){
   try{
-    const url = '/capture/events?group='+GROUP+'&nodes='+NODES_PARAM+'&cursor='+encodeURIComponent(cursorStr());
+    const url = 'capture/events?group='+GROUP+'&nodes='+NODES_PARAM+'&cursor='+encodeURIComponent(cursorStr());
     const res = await fetch(url, {cache:'no-store'});
     if(res.ok){
       const data = await res.json();
@@ -607,7 +618,7 @@ async function poll(){
         const right = document.createElement('span'); right.className='count';
         if(ETL && p.state==='Stopped'){
           const a=document.createElement('a'); a.className='btn-secondary'; a.style.margin='0';
-          a.href='/etlcapture/download?group='+GROUP+'&node='+encodeURIComponent(p.node);
+          a.href='etlcapture/download?group='+GROUP+'&node='+encodeURIComponent(p.node);
           a.textContent='download .etl';
           right.appendChild(a);
         } else {
@@ -659,7 +670,7 @@ function fmtNum(n){ return (n||0).toLocaleString(); }
 
 async function poll(){
   try{
-    const res = await fetch('/netcapture/status?group='+GROUP+'&nodes='+NODES_PARAM, {cache:'no-store'});
+    const res = await fetch('netcapture/status?group='+GROUP+'&nodes='+NODES_PARAM, {cache:'no-store'});
     if(res.ok){
       const data = await res.json();
       const running = data.state === 'Running';
@@ -684,7 +695,7 @@ async function poll(){
         const right = document.createElement('span'); right.className='count';
         if(p.state==='Stopped' && (p.fileBytes||0) > 0){
           const a = document.createElement('a'); a.className='btn-secondary'; a.style.margin='0';
-          a.href = '/netcapture/download?group='+GROUP+'&node='+encodeURIComponent(p.node);
+          a.href = 'netcapture/download?group='+GROUP+'&node='+encodeURIComponent(p.node);
           a.textContent = 'download ' + (p.pcapngReady?'.pcapng':'.etl') + ' (' + fmtBytes(p.fileBytes) + ')';
           right.appendChild(a);
         } else if(p.packets >= 0){
@@ -723,7 +734,7 @@ function fmtBytes(n){ if(n<1024) return n+' B'; if(n<1048576) return (n/1024).to
 
 async function poll(){
   try{
-    const res = await fetch('/etlcapture/status?group='+GROUP+'&nodes='+NODES_PARAM, {cache:'no-store'});
+    const res = await fetch('etlcapture/status?group='+GROUP+'&nodes='+NODES_PARAM, {cache:'no-store'});
     if(res.ok){
       const data = await res.json();
       running = data.state === 'Running';
@@ -743,7 +754,7 @@ async function poll(){
         const right = document.createElement('span'); right.className='count';
         if(p.state==='Stopped' && (p.fileBytes||0) > 0){
           const a = document.createElement('a'); a.className='btn-secondary'; a.style.margin='0';
-          a.href = '/etlcapture/download?group='+GROUP+'&node='+encodeURIComponent(p.node);
+          a.href = 'etlcapture/download?group='+GROUP+'&node='+encodeURIComponent(p.node);
           a.textContent = 'download .' + (p.ext||'etl') + ' (' + fmtBytes(p.fileBytes) + ')';
           right.appendChild(a);
         } else {
