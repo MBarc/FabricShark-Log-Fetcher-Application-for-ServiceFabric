@@ -66,6 +66,12 @@ param(
     [string]$ClientCertThumbprint,
     [switch]$UseAAD,
 
+    # Non-interactive Azure AD (Entra) auth for CI/CD - the pipeline's service principal context is
+    # used to fetch a cluster token. Forwarded to the deploy script. See its help for details.
+    [switch]$UseAADServicePrincipal,
+    [string]$AadClusterResource = "",
+    [string]$SecurityToken = "",
+
     # Skip `dotnet publish` and package reassembly; redeploy the existing pkg directory.
     [switch]$SkipBuild
 )
@@ -74,6 +80,43 @@ $ErrorActionPreference = "Stop"
 
 if (-not $Unsecured -and -not $CertFindValue) {
     throw "-CertFindValue is required unless -Unsecured is passed (plain-HTTP dev deployment)."
+}
+
+# Rewrites an already-assembled package in place for an unsecured (plain HTTP, no cert) deploy:
+# flips the endpoint to http and strips everything TLS-specific. Idempotent.
+function ConvertTo-UnsecuredPackage {
+    param(
+        [Parameter(Mandatory)][string]$ServiceManifestPath,
+        [Parameter(Mandatory)][string]$ApplicationManifestPath
+    )
+    $ns = 'http://schemas.microsoft.com/2011/01/fabric'
+
+    # ServiceManifest: endpoint http, and drop the client-cert-negotiation SetupEntryPoint (it only
+    # reconfigures the TLS sslcert binding, which no longer exists - keeping it would just stall
+    # activation ~60s waiting for a binding that never appears).
+    [xml]$sm = Get-Content -LiteralPath $ServiceManifestPath
+    $nsmSm = New-Object System.Xml.XmlNamespaceManager($sm.NameTable)
+    $nsmSm.AddNamespace('f', $ns)
+    $endpoint = $sm.SelectSingleNode("//f:Endpoint[@Name='ServiceEndpoint']", $nsmSm)
+    if (-not $endpoint) { throw "ServiceEndpoint not found in $ServiceManifestPath" }
+    $endpoint.SetAttribute('Protocol', 'http')
+    $setup = $sm.SelectSingleNode("//f:SetupEntryPoint", $nsmSm)
+    if ($setup) { [void]$setup.ParentNode.RemoveChild($setup) }
+    $sm.Save($ServiceManifestPath)
+
+    # ApplicationManifest: drop the cert binding + the EndpointCertificate it references, and narrow
+    # RunAsPolicy from "All" (Setup+Main) to "Main" now that the SetupEntryPoint is gone. The main
+    # service still needs LocalSystem (real-time ETW capture), so RunAsPolicy itself stays.
+    [xml]$am = Get-Content -LiteralPath $ApplicationManifestPath
+    $nsmAm = New-Object System.Xml.XmlNamespaceManager($am.NameTable)
+    $nsmAm.AddNamespace('f', $ns)
+    $binding = $am.SelectSingleNode("//f:EndpointBindingPolicy", $nsmAm)
+    if ($binding) { [void]$binding.ParentNode.RemoveChild($binding) }
+    $certs = $am.SelectSingleNode("//f:Certificates", $nsmAm)
+    if ($certs) { [void]$certs.ParentNode.RemoveChild($certs) }
+    $runAs = $am.SelectSingleNode("//f:RunAsPolicy[@EntryPointType='All']", $nsmAm)
+    if ($runAs) { $runAs.SetAttribute('EntryPointType', 'Main') }
+    $am.Save($ApplicationManifestPath)
 }
 
 $scriptDir  = Split-Path -Parent $MyInvocation.MyCommand.Path
@@ -87,7 +130,11 @@ $codeDir    = Join-Path $svcPkgDir "Code"
 Write-Host "=== FabricShark Build and Deploy ===" -ForegroundColor Cyan
 Write-Host "  Configuration:   $Configuration" -ForegroundColor Gray
 Write-Host "  Target cluster:  $ClusterEndpoint" -ForegroundColor Gray
-Write-Host "  Cert subject:    $CertFindValue" -ForegroundColor Gray
+if ($Unsecured) {
+    Write-Host "  Transport:       UNSECURED (plain HTTP, no cert, mTLS gate off)" -ForegroundColor Yellow
+} else {
+    Write-Host "  Cert subject:    $CertFindValue" -ForegroundColor Gray
+}
 
 if (-not $SkipBuild) {
     Write-Host "`n--- Build ---" -ForegroundColor Cyan
@@ -116,6 +163,13 @@ if (-not $SkipBuild) {
     New-Item -ItemType Directory -Force -Path $svcPkgDir | Out-Null
     Copy-Item (Join-Path $svcPkgRoot "ServiceManifest.xml") -Destination $svcPkgDir -Force
     Copy-Item (Join-Path $appPkgRoot "ApplicationManifest.xml") -Destination $pkgDir -Force
+
+    if ($Unsecured) {
+        Write-Host "Rewriting package for an unsecured (plain HTTP, no cert) deploy..." -ForegroundColor Yellow
+        ConvertTo-UnsecuredPackage `
+            -ServiceManifestPath (Join-Path $svcPkgDir "ServiceManifest.xml") `
+            -ApplicationManifestPath (Join-Path $pkgDir "ApplicationManifest.xml")
+    }
 }
 else {
     Write-Host "`n--- Build skipped (-SkipBuild) ---" -ForegroundColor Cyan
@@ -138,9 +192,12 @@ $deployArgs = @{
 if ($ReverseProxyCertThumbprints) { $deployArgs.ReverseProxyCertThumbprints = $ReverseProxyCertThumbprints }
 if ($ReverseProxyCertSubject)     { $deployArgs.ReverseProxyCertSubject     = $ReverseProxyCertSubject }
 if ($PublicPathBase)              { $deployArgs.PublicPathBase              = $PublicPathBase }
-if ($ServerCertThumbprint) { $deployArgs.ServerCertThumbprint = $ServerCertThumbprint }
-if ($ClientCertThumbprint) { $deployArgs.ClientCertThumbprint = $ClientCertThumbprint }
-if ($UseAAD)               { $deployArgs.UseAAD = $true }
-if ($Unsecured)            { $deployArgs.Unsecured = $true }
+if ($ServerCertThumbprint)   { $deployArgs.ServerCertThumbprint   = $ServerCertThumbprint }
+if ($ClientCertThumbprint)   { $deployArgs.ClientCertThumbprint   = $ClientCertThumbprint }
+if ($UseAAD)                 { $deployArgs.UseAAD = $true }
+if ($UseAADServicePrincipal) { $deployArgs.UseAADServicePrincipal = $true }
+if ($AadClusterResource)     { $deployArgs.AadClusterResource     = $AadClusterResource }
+if ($SecurityToken)          { $deployArgs.SecurityToken          = $SecurityToken }
+if ($Unsecured)              { $deployArgs.Unsecured = $true }
 
 & (Join-Path $scriptDir "Deploy-ServiceFabricApp.ps1") @deployArgs

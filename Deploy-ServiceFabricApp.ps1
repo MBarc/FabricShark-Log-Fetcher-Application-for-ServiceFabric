@@ -15,9 +15,10 @@ param(
     # Required unless -Unsecured (plain HTTP, no endpoint cert) is passed.
     [string]$CertFindValue = "",
 
-    # Plain-HTTP deployment for an unsecured/isolated dev cluster: binds the dashboard endpoint
-    # as http (no TLS cert needed), and forces the mTLS gate off. The dashboard is then
-    # UNENCRYPTED and OPEN, and inter-node /internal endpoints are unauthenticated. Dev only.
+    # Deploy a plain-HTTP package built for an unsecured/isolated dev cluster, and force the mTLS
+    # gate off. The package must have been assembled with Build-And-Deploy.ps1 -Unsecured (which
+    # rewrites the endpoint to http and strips the cert binding + SetupEntryPoint). The dashboard is
+    # then UNENCRYPTED and OPEN, and inter-node /internal endpoints are unauthenticated. Dev only.
     [switch]$Unsecured,
 
     # FabricShark application parameters (forwarded to New-ServiceFabricApplication).
@@ -62,7 +63,22 @@ param(
     # ------------------------------------------------------------------
     [string]$ServerCertThumbprint,
     [string]$ClientCertThumbprint,
-    [switch]$UseAAD
+    # Interactive Azure AD sign-in (browser pop-up). For non-interactive CI/CD use -UseAADServicePrincipal.
+    [switch]$UseAAD,
+
+    # Non-interactive Azure AD (Entra) auth for CI/CD - Octopus, Azure DevOps, GitHub Actions.
+    # The pipeline has already signed in a service principal (an Az / Azure CLI context exists);
+    # this pulls a cluster-scoped token from that context and connects with it, so the SP secret
+    # or cert never touches this script (and OIDC / workload-identity federation works too).
+    # Requires -ServerCertThumbprint. Mutually exclusive with -UseAAD and -ClientCertThumbprint.
+    [switch]$UseAADServicePrincipal,
+
+    # The cluster's AAD resource (App ID URI / audience the admin AD group is assigned to). Leave
+    # blank to auto-discover it from the cluster's anonymous GetAadMetadata endpoint.
+    [string]$AadClusterResource = "",
+
+    # Escape hatch: a pre-acquired AAD bearer token to connect with, skipping discovery + acquisition.
+    [string]$SecurityToken = ""
 )
 
 if (-not $Unsecured -and -not $CertFindValue) {
@@ -78,6 +94,14 @@ if ($UseAAD -and $ClientCertThumbprint) {
 }
 if (($UseAAD -or $ClientCertThumbprint) -and -not $ServerCertThumbprint) {
     throw "Secured-cluster auth requires -ServerCertThumbprint so the deploy client can validate the cluster's TLS cert."
+}
+# Non-interactive AAD (service principal) is one of the auth modes, not a modifier - it can't be
+# combined with the others, and it still needs the server cert thumbprint for TLS validation.
+if ($UseAADServicePrincipal -and ($UseAAD -or $ClientCertThumbprint)) {
+    throw "Pick one auth mode: -UseAADServicePrincipal (non-interactive AAD for CI/CD), -UseAAD (interactive AAD), or -ClientCertThumbprint (X509)."
+}
+if ($UseAADServicePrincipal -and -not $ServerCertThumbprint) {
+    throw "-UseAADServicePrincipal requires -ServerCertThumbprint so the deploy client can validate the cluster's TLS cert."
 }
 
 $scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
@@ -129,34 +153,22 @@ if (-not (Test-Path $serviceManifestPath)) {
 
 Write-Host "Found LogFetcher service package." -ForegroundColor Green
 
-# For an unsecured (plain-HTTP) deployment, patch the packaged manifests in place: switch the
-# dashboard endpoint to http and strip the cert binding so SF neither requires nor tries to bind
-# a TLS cert on activation. The app reads the scheme straight off the endpoint protocol, so this
-# is the single switch that puts the whole service into HTTP mode.
+# For an unsecured (plain-HTTP) deployment the package is rewritten to http by
+# Build-And-Deploy.ps1 -Unsecured (ConvertTo-UnsecuredPackage: endpoint -> http, cert binding +
+# SetupEntryPoint dropped, RunAsPolicy narrowed to Main). Verify that happened, so deploying a
+# still-secured package with -Unsecured fails here with a clear message instead of stalling on
+# activation trying to bind a TLS cert that was never supplied.
 if ($Unsecured) {
-    Write-Host "`nPatching package for UNSECURED (plain HTTP) deployment..." -ForegroundColor Yellow
-    $sfNs = "http://schemas.microsoft.com/2011/01/fabric"
-
-    [xml]$svcXml = Get-Content $serviceManifestPath
-    $svcNsm = New-Object System.Xml.XmlNamespaceManager($svcXml.NameTable)
-    $svcNsm.AddNamespace("sf", $sfNs)
-    $ep = $svcXml.SelectSingleNode("//sf:Endpoint[@Name='ServiceEndpoint']", $svcNsm)
-    if ($null -eq $ep) { throw "Could not find the ServiceEndpoint endpoint in $serviceManifestPath" }
-    $ep.SetAttribute("Protocol", "http")
-    $svcXml.Save($serviceManifestPath)
-
-    [xml]$appXml = Get-Content $manifestPath
-    $appNsm = New-Object System.Xml.XmlNamespaceManager($appXml.NameTable)
-    $appNsm.AddNamespace("sf", $sfNs)
-    $bind = $appXml.SelectSingleNode("//sf:EndpointBindingPolicy", $appNsm)
-    if ($bind) { [void]$bind.ParentNode.RemoveChild($bind) }
-    $certs = $appXml.SelectSingleNode("//sf:Certificates", $appNsm)
-    if ($certs) { [void]$certs.ParentNode.RemoveChild($certs) }
-    $appXml.Save($manifestPath)
-
-    Write-Host "  Endpoint protocol set to http; EndpointBindingPolicy and Certificates removed." -ForegroundColor Gray
-    Write-Host "  WARNING: the dashboard will be UNENCRYPTED and OPEN (no client-cert gate), and" -ForegroundColor Red
-    Write-Host "           inter-node /internal endpoints unauthenticated. Use only on isolated/dev clusters." -ForegroundColor Red
+    [xml]$svcCheck = Get-Content $serviceManifestPath
+    $svcCheckNsm = New-Object System.Xml.XmlNamespaceManager($svcCheck.NameTable)
+    $svcCheckNsm.AddNamespace("sf", "http://schemas.microsoft.com/2011/01/fabric")
+    $epCheck = $svcCheck.SelectSingleNode("//sf:Endpoint[@Name='ServiceEndpoint']", $svcCheckNsm)
+    if ($epCheck -and $epCheck.Protocol -ne "http") {
+        throw "-Unsecured was passed but the packaged endpoint is still '$($epCheck.Protocol)'. Rebuild the package with Build-And-Deploy.ps1 -Unsecured (it rewrites the endpoint to http), then deploy."
+    }
+    Write-Host "`nUNSECURED (plain HTTP) deployment - the dashboard will be UNENCRYPTED and OPEN" -ForegroundColor Red
+    Write-Host "  (no client-cert gate), and inter-node /internal endpoints unauthenticated." -ForegroundColor Red
+    Write-Host "  Use only on isolated/dev clusters." -ForegroundColor Red
 }
 
 # Read version from ApplicationManifest.xml
@@ -177,11 +189,85 @@ try {
     exit 1
 }
 
+# --- Azure AD (Entra) non-interactive auth helpers (CI/CD service principal) -------------------
+# The cluster token must be scoped to the cluster's own Entra app (its App ID URI / audience).
+# Service Fabric publishes that anonymously at the HTTP gateway, so we discover it rather than
+# hardcoding. TLS to the gateway is pinned to -ServerCertThumbprint when the cert isn't already trusted.
+function Resolve-SfAadResource {
+    param(
+        [Parameter(Mandatory)][string]$ClusterEndpoint,
+        [string]$ServerCertThumbprint
+    )
+    $hostName = ($ClusterEndpoint -split ':')[0]
+    $metaUrl  = "https://${hostName}:19080/`$/GetAadMetadata?api-version=1.0"
+
+    $prev = [System.Net.ServicePointManager]::ServerCertificateValidationCallback
+    if ($ServerCertThumbprint) {
+        $allowed = @($ServerCertThumbprint -split '[,;]' | ForEach-Object { ($_ -replace '[^0-9A-Fa-f]','').ToUpper() } | Where-Object { $_ })
+        [System.Net.ServicePointManager]::ServerCertificateValidationCallback = {
+            param($snd, $cert, $chain, $sslErrors)
+            if ($sslErrors -eq [System.Net.Security.SslPolicyErrors]::None) { return $true }
+            return $allowed -contains $cert.GetCertHashString().ToUpper()
+        }.GetNewClosure()
+    }
+    try {
+        $meta = Invoke-RestMethod -Uri $metaUrl -Method Get
+    } finally {
+        [System.Net.ServicePointManager]::ServerCertificateValidationCallback = $prev
+    }
+    $resource = $meta.metadata.cluster
+    if (-not $resource) {
+        throw "GetAadMetadata at $metaUrl did not return a cluster AAD resource. Pass -AadClusterResource explicitly (the cluster app's App ID URI)."
+    }
+    return $resource
+}
+
+# Pulls a token for $Resource from the pipeline's already-authenticated context: the Az PowerShell
+# module first (ADO 'Azure PowerShell' task, GHA azure/login, Octopus Az), then the Azure CLI.
+function Get-SfAmbientAadToken {
+    param([Parameter(Mandatory)][string]$Resource)
+
+    if (Get-Command Get-AzAccessToken -ErrorAction SilentlyContinue) {
+        try {
+            $t = Get-AzAccessToken -ResourceUrl $Resource -ErrorAction Stop
+            $raw = $t.Token
+            if ($raw -is [System.Security.SecureString]) {
+                $raw = [System.Net.NetworkCredential]::new('', $raw).Password
+            }
+            if ($raw) { return $raw }
+        } catch {
+            Write-Host "  Get-AzAccessToken failed ($($_.Exception.Message)); trying Azure CLI..." -ForegroundColor Yellow
+        }
+    }
+    if (Get-Command az -ErrorAction SilentlyContinue) {
+        $tok = az account get-access-token --resource $Resource --query accessToken -o tsv 2>$null
+        if ($LASTEXITCODE -eq 0 -and $tok) { return $tok.Trim() }
+    }
+    throw "No ambient Azure context to get a token from. Run the pipeline's Azure login step first (Connect-AzAccount / az login as the service principal); Az.Accounts or the Azure CLI must be on PATH."
+}
+
 # Connect to the cluster
 Write-Host "`nConnecting to Service Fabric cluster: $ClusterEndpoint..." -ForegroundColor Yellow
 try {
-    if ($UseAAD) {
-        Write-Host "  Auth mode: Azure Active Directory" -ForegroundColor Gray
+    if ($UseAADServicePrincipal) {
+        Write-Host "  Auth mode: Azure AD service principal (non-interactive; ambient pipeline context)" -ForegroundColor Gray
+        $token = $SecurityToken
+        if (-not $token) {
+            $resource = $AadClusterResource
+            if (-not $resource) {
+                Write-Host "  Discovering cluster AAD resource via GetAadMetadata..." -ForegroundColor Gray
+                $resource = Resolve-SfAadResource -ClusterEndpoint $ClusterEndpoint -ServerCertThumbprint $ServerCertThumbprint
+            }
+            Write-Host "  Cluster AAD resource: $resource" -ForegroundColor Gray
+            $token = Get-SfAmbientAadToken -Resource $resource
+        }
+        Connect-ServiceFabricCluster -ConnectionEndpoint $ClusterEndpoint `
+            -AzureActiveDirectory `
+            -ServerCertThumbprint $ServerCertThumbprint `
+            -SecurityToken $token | Out-Null
+    }
+    elseif ($UseAAD) {
+        Write-Host "  Auth mode: Azure Active Directory (interactive)" -ForegroundColor Gray
         Connect-ServiceFabricCluster -ConnectionEndpoint $ClusterEndpoint `
             -AzureActiveDirectory `
             -ServerCertThumbprint $ServerCertThumbprint | Out-Null
