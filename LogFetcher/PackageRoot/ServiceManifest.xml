@@ -62,10 +62,14 @@
 
 	<Resources>
 		<Endpoints>
-			<!-- Port 8443 (not 443) so FabricShark can run alongside the HealthMonitoring
-			     dashboard on the same node without an http.sys binding collision. The TLS
-			     cert is bound to this port by EndpointBindingPolicy in ApplicationManifest. -->
-			<Endpoint Name="ServiceEndpoint" Type="Input" Protocol="https" Port="8443" />
+			<!-- Internal HTTPS port. FabricShark is reached through the SF reverse proxy
+			     (https://<lb>/FabricShark/LogFetcher/...), which terminates TLS on the LB-facing
+			     port and forwards to this one. It deliberately is NOT 443: rebinding the node's
+			     shared 0.0.0.0:443 sslcert would hijack the cert every other app on the node
+			     shares. 8470 also clears the sibling apps (HealthMonitoring 443, FabricSight 8444)
+			     and Docker/WSL (8443 on dev boxes). SF binds the TLS cert to this port via
+			     EndpointBindingPolicy in ApplicationManifest. -->
+			<Endpoint Name="ServiceEndpoint" Type="Input" Protocol="https" Port="8470" />
 		</Endpoints>
 	</Resources>
 </ServiceManifest>

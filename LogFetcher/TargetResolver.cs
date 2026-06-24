@@ -181,11 +181,12 @@ namespace LogFetcher
         }
 
         /// <summary>
-        /// Map of node name -> FabricShark base URL (https://&lt;ip&gt;:port/). Because the service
-        /// runs on every node with the same endpoint, the node list plus the shared port is all
-        /// the coordinator needs to address a peer instance - no service-resolution dance.
+        /// Map of node name -> FabricShark base URL (&lt;scheme&gt;://&lt;ip&gt;:port/). Because the service
+        /// runs on every node with the same endpoint, the node list plus the shared port and scheme
+        /// is all the coordinator needs to address a peer instance - no service-resolution dance.
+        /// Scheme is "https" normally, "http" on an unsecured-cluster deploy.
         /// </summary>
-        public async Task<Dictionary<string, string>> GetNodeAddressesAsync(int port)
+        public async Task<Dictionary<string, string>> GetNodeAddressesAsync(int port, string scheme)
         {
             var map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
             try
@@ -196,7 +197,7 @@ namespace LogFetcher
                 foreach (var n in nodes)
                 {
                     if (string.IsNullOrEmpty(n.IpAddressOrFQDN)) continue;
-                    map[n.NodeName] = $"https://{n.IpAddressOrFQDN}:{port}/";
+                    map[n.NodeName] = $"{scheme}://{n.IpAddressOrFQDN}:{port}/";
                 }
             }
             catch

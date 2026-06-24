@@ -100,14 +100,19 @@ namespace LogFetcher
     public sealed class PeerClient
     {
         private readonly PeerIdentity _identity;
+        private readonly bool _useHttp;
         private readonly HttpClient _http;
         private static readonly JsonSerializerOptions Json = new() { PropertyNameCaseInsensitive = true };
 
-        public bool Enabled => _identity.Enabled;
+        // Cross-node fan-out is possible when we have an identity cert to authenticate with, or
+        // when the cluster is unsecured (plain HTTP): there is no client cert then, but the peer
+        // accepts /internal/* unauthenticated, so the calls still go through.
+        public bool Enabled => _identity.Enabled || _useHttp;
 
-        public PeerClient(PeerIdentity identity)
+        public PeerClient(PeerIdentity identity, bool useHttp)
         {
             _identity = identity;
+            _useHttp = useHttp;
             var handler = new HttpClientHandler
             {
                 ClientCertificateOptions = ClientCertificateOption.Manual,

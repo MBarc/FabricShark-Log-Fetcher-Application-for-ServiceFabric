@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Fabric;
+using System.Fabric.Description;
 using System.IO;
 using System.Linq;
 using System.Net;
@@ -47,6 +48,7 @@ namespace LogFetcher
         private readonly FabricClient _fabricClient;
         private readonly Router _router;
         private HttpListener _http;
+        private readonly string _scheme;   // "https" normally, "http" for an unsecured-cluster deploy
         private CancellationTokenSource _cts;
 
         public HttpCommunicationListener(StatelessServiceContext ctx)
@@ -55,8 +57,14 @@ namespace LogFetcher
             _config = FabricSharkConfig.FromEnvironment();
 
             var identity = new PeerIdentity(_config.PeerCertSubject);
-            _gate = new ClientCertGate(_config, identity);
-            var peer = new PeerClient(identity);
+            // Plain-HTTP (unsecured-cluster) mode is driven entirely by the SF endpoint protocol:
+            // when the dashboard endpoint is declared http (Deploy-ServiceFabricApp.ps1 -Unsecured),
+            // there is no TLS and no client cert on the wire, so the mTLS gate is bypassed and
+            // inter-node fan-out runs unauthenticated. See ClientCertGate and PeerClient.
+            _scheme = ResolveScheme();
+            bool useHttp = _scheme == "http";
+            _gate = new ClientCertGate(_config, identity, useHttp);
+            var peer = new PeerClient(identity, useHttp);
 
             FabricClient fc = null;
             try { fc = new FabricClient(); }
@@ -79,13 +87,25 @@ namespace LogFetcher
                 msg => ServiceEventSource.Current.Message(msg));
             _etl = new EtlCaptureManager(_config, _ctx.CodePackageActivationContext.WorkDirectory,
                 msg => ServiceEventSource.Current.Message(msg));
-            _router = new Router(_ctx, _config, _captures, new TargetResolver(_fabricClient), peer, ResolvePort(), _net, _etl);
+            _router = new Router(_ctx, _config, _captures, new TargetResolver(_fabricClient), peer, ResolvePort(), _scheme, _net, _etl);
         }
 
         private int ResolvePort()
         {
             try { return _ctx.CodePackageActivationContext.GetEndpoint("ServiceEndpoint").Port; }
-            catch { return 8443; }
+            catch { return 8470; }
+        }
+
+        // Scheme the listener binds and the published address uses, taken from the SF endpoint
+        // declaration. Https unless the package was deployed unsecured (Endpoint Protocol="http").
+        private string ResolveScheme()
+        {
+            try
+            {
+                var ep = _ctx.CodePackageActivationContext.GetEndpoint("ServiceEndpoint");
+                return ep.Protocol == EndpointProtocol.Https ? "https" : "http";
+            }
+            catch { return "https"; }
         }
 
         // Cluster label for the browser-tab title. Precedence: explicit FabricShark_ClusterName
@@ -134,8 +154,8 @@ namespace LogFetcher
         {
             _cts = new CancellationTokenSource();
             int port = ResolvePort();
-            var listenOn = $"https://+:{port}/";
-            var publish = $"https://{_ctx.NodeContext.IPAddressOrFQDN ?? "localhost"}:{port}/";
+            var listenOn = $"{_scheme}://+:{port}/";
+            var publish = $"{_scheme}://{_ctx.NodeContext.IPAddressOrFQDN ?? "localhost"}:{port}/";
 
             _http = new HttpListener();
             _http.Prefixes.Add(listenOn);
@@ -231,6 +251,7 @@ namespace LogFetcher
         private readonly TargetResolver _resolver;
         private readonly PeerClient _peer;
         private readonly int _port;
+        private readonly string _scheme;
         private readonly NetworkCaptureManager _net;
         private readonly EtlCaptureManager _etl;
         private static readonly JsonSerializerOptions JsonOpts = new JsonSerializerOptions { WriteIndented = false };
@@ -242,9 +263,9 @@ namespace LogFetcher
         private DateTime _addrCacheUtc;
 
         public Router(StatelessServiceContext ctx, FabricSharkConfig config, CaptureManager captures,
-                      TargetResolver resolver, PeerClient peer, int port, NetworkCaptureManager net, EtlCaptureManager etl)
+                      TargetResolver resolver, PeerClient peer, int port, string scheme, NetworkCaptureManager net, EtlCaptureManager etl)
         {
-            _ctx = ctx; _config = config; _captures = captures; _resolver = resolver; _peer = peer; _port = port; _net = net; _etl = etl;
+            _ctx = ctx; _config = config; _captures = captures; _resolver = resolver; _peer = peer; _port = port; _scheme = scheme; _net = net; _etl = etl;
         }
 
         private string NodeName => _ctx.NodeContext.NodeName;
@@ -1123,7 +1144,7 @@ namespace LogFetcher
                 if (_addrCache != null && (DateTime.UtcNow - _addrCacheUtc) < TimeSpan.FromSeconds(30))
                     return _addrCache;
             }
-            var fresh = await _resolver.GetNodeAddressesAsync(_port);
+            var fresh = await _resolver.GetNodeAddressesAsync(_port, _scheme);
             lock (_addrLock) { _addrCache = fresh; _addrCacheUtc = DateTime.UtcNow; }
             return fresh;
         }

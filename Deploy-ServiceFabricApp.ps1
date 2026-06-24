@@ -9,11 +9,16 @@ param(
     [string]$AppTypeName = "FabricSharkType",
     [string]$ClusterEndpoint = "localhost:19000",
 
-    # Subject name (CN value) of the TLS cert SF binds to FabricShark's 8443 endpoint.
+    # Subject name (CN value) of the TLS cert SF binds to FabricShark's 8470 endpoint.
     # SF substring-matches certs in LocalMachine\My on the activating node and picks the
     # most recent non-expired match. The cert must exist in LocalMachine\My on every node.
-    [Parameter(Mandatory=$true)]
-    [string]$CertFindValue,
+    # Required unless -Unsecured (plain HTTP, no endpoint cert) is passed.
+    [string]$CertFindValue = "",
+
+    # Plain-HTTP deployment for an unsecured/isolated dev cluster: binds the dashboard endpoint
+    # as http (no TLS cert needed), and forces the mTLS gate off. The dashboard is then
+    # UNENCRYPTED and OPEN, and inter-node /internal endpoints are unauthenticated. Dev only.
+    [switch]$Unsecured,
 
     # FabricShark application parameters (forwarded to New-ServiceFabricApplication).
     # InstanceCount: -1 = one instance per node (default); use 1 for a single-node dev cluster.
@@ -32,6 +37,25 @@ param(
     [string]$ClusterName = "",
 
     # ------------------------------------------------------------------
+    # Reverse-proxy fronting (recommended for cluster-wide access through a load balancer).
+    # FabricShark is reached via the SF reverse proxy at
+    #   https://<lb-or-node>:19081/FabricShark/LogFetcher/fabricshark-dashboard
+    # on the proxy's LB-facing port, NOT its own per-node 8470 endpoint. The proxy terminates
+    # TLS, so the mTLS gate reads the human's cert from the forwarded X-Client-Certificate
+    # header - which FabricShark trusts ONLY on a connection presenting the proxy's own cert.
+    # Name that cert here (the cluster's reverseProxyCertificate; thumbprint preferred, else
+    # subject/CN), or every forwarded header is rejected as a spoof. Also requires
+    # ForwardClientCertificate=true in the cluster manifest's ApplicationGateway/Http section.
+    # Leave both blank for direct per-node mTLS only (no proxy in front).
+    [string]$ReverseProxyCertThumbprints = "",
+    [string]$ReverseProxyCertSubject = "",
+
+    # URL prefix emitted in dashboard links when proxied. Blank auto-derives
+    # "/FabricShark/LogFetcher" from the service's Fabric name - which is exactly the reverse-proxy
+    # path - so normally leave this blank.
+    [string]$PublicPathBase = "",
+
+    # ------------------------------------------------------------------
     # Optional cluster-auth params. Omit all three for an unsecured cluster
     # (local dev). For secured clusters, supply exactly ONE auth mode plus
     # -ServerCertThumbprint.
@@ -41,6 +65,14 @@ param(
     [switch]$UseAAD
 )
 
+if (-not $Unsecured -and -not $CertFindValue) {
+    throw "-CertFindValue is required (the subject of the TLS cert SF binds to the dashboard endpoint). Omit it only with -Unsecured for a plain-HTTP dev deployment."
+}
+if ($Unsecured -and $RequireClientCert -eq "true") {
+    # The mTLS gate cannot run over plain HTTP; make the open posture explicit rather than silently ignoring the flag.
+    Write-Host "Note: -Unsecured forces RequireClientCert to false (no TLS = no client cert gate)." -ForegroundColor Yellow
+    $RequireClientCert = "false"
+}
 if ($UseAAD -and $ClientCertThumbprint) {
     throw "Cannot combine -UseAAD with -ClientCertThumbprint. Pick one auth mode."
 }
@@ -96,6 +128,36 @@ if (-not (Test-Path $serviceManifestPath)) {
 }
 
 Write-Host "Found LogFetcher service package." -ForegroundColor Green
+
+# For an unsecured (plain-HTTP) deployment, patch the packaged manifests in place: switch the
+# dashboard endpoint to http and strip the cert binding so SF neither requires nor tries to bind
+# a TLS cert on activation. The app reads the scheme straight off the endpoint protocol, so this
+# is the single switch that puts the whole service into HTTP mode.
+if ($Unsecured) {
+    Write-Host "`nPatching package for UNSECURED (plain HTTP) deployment..." -ForegroundColor Yellow
+    $sfNs = "http://schemas.microsoft.com/2011/01/fabric"
+
+    [xml]$svcXml = Get-Content $serviceManifestPath
+    $svcNsm = New-Object System.Xml.XmlNamespaceManager($svcXml.NameTable)
+    $svcNsm.AddNamespace("sf", $sfNs)
+    $ep = $svcXml.SelectSingleNode("//sf:Endpoint[@Name='ServiceEndpoint']", $svcNsm)
+    if ($null -eq $ep) { throw "Could not find the ServiceEndpoint endpoint in $serviceManifestPath" }
+    $ep.SetAttribute("Protocol", "http")
+    $svcXml.Save($serviceManifestPath)
+
+    [xml]$appXml = Get-Content $manifestPath
+    $appNsm = New-Object System.Xml.XmlNamespaceManager($appXml.NameTable)
+    $appNsm.AddNamespace("sf", $sfNs)
+    $bind = $appXml.SelectSingleNode("//sf:EndpointBindingPolicy", $appNsm)
+    if ($bind) { [void]$bind.ParentNode.RemoveChild($bind) }
+    $certs = $appXml.SelectSingleNode("//sf:Certificates", $appNsm)
+    if ($certs) { [void]$certs.ParentNode.RemoveChild($certs) }
+    $appXml.Save($manifestPath)
+
+    Write-Host "  Endpoint protocol set to http; EndpointBindingPolicy and Certificates removed." -ForegroundColor Gray
+    Write-Host "  WARNING: the dashboard will be UNENCRYPTED and OPEN (no client-cert gate), and" -ForegroundColor Red
+    Write-Host "           inter-node /internal endpoints unauthenticated. Use only on isolated/dev clusters." -ForegroundColor Red
+}
 
 # Read version from ApplicationManifest.xml
 Write-Host "`nReading application version from manifest..." -ForegroundColor Yellow
@@ -240,6 +302,9 @@ try {
     if ($AllowedClientCertThumbprints) { $appParams.AllowedClientCertThumbprints = $AllowedClientCertThumbprints }
     if ($AllowedClientCertIssuers)     { $appParams.AllowedClientCertIssuers     = $AllowedClientCertIssuers }
     if ($ClusterName)                  { $appParams.ClusterName                  = $ClusterName }
+    if ($ReverseProxyCertThumbprints)  { $appParams.ReverseProxyCertThumbprints  = $ReverseProxyCertThumbprints }
+    if ($ReverseProxyCertSubject)      { $appParams.ReverseProxyCertSubject      = $ReverseProxyCertSubject }
+    if ($PublicPathBase)               { $appParams.PublicPathBase               = $PublicPathBase }
 
     if ($RequireClientCert -eq "true" -and -not $AllowedClientCertThumbprints -and -not $AllowedClientCertIssuers) {
         Write-Host "  WARNING: RequireClientCert is true with no allowlist - the dashboard will be fail-closed" -ForegroundColor Yellow
@@ -278,7 +343,16 @@ try {
     foreach ($service in $services) {
         Write-Host "Service: $($service.ServiceName) - Status: $($service.ServiceStatus)" -ForegroundColor Green
     }
-    Write-Host "`nDashboard (per node): https://<node>:8443/fabricshark-dashboard" -ForegroundColor Cyan
+    $dashScheme = if ($Unsecured) { "http" } else { "https" }
+    if ($ReverseProxyCertThumbprints -or $ReverseProxyCertSubject) {
+        Write-Host "`nDashboard (via SF reverse proxy): ${dashScheme}://<lb-or-node>:19081/FabricShark/LogFetcher/fabricshark-dashboard" -ForegroundColor Cyan
+        Write-Host "  Requires ForwardClientCertificate=true in the cluster manifest's ApplicationGateway/Http section." -ForegroundColor Gray
+        Write-Host "Dashboard (direct, per node): ${dashScheme}://<node>:8470/fabricshark-dashboard" -ForegroundColor Gray
+    } else {
+        Write-Host "`nDashboard (direct, per node): ${dashScheme}://<node>:8470/fabricshark-dashboard" -ForegroundColor Cyan
+        Write-Host "  To reach it through a load balancer, front it with the SF reverse proxy: re-deploy with" -ForegroundColor Gray
+        Write-Host "  -ReverseProxyCertThumbprints '<cluster reverseProxyCertificate thumbprint>'." -ForegroundColor Gray
+    }
 } catch {
     Write-Host "Application is still starting up. Check Service Fabric Explorer for details." -ForegroundColor Yellow
 }

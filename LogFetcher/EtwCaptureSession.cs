@@ -245,6 +245,11 @@ namespace LogFetcher
             if (pid == _ownPid) return;
             if (!targets.TryGetValue(pid, out var procName)) return;
             if (data.Level != TraceEventLevel.Always && !_levels.Contains(data.Level)) return;
+            // Drop ETW manifest plumbing: "ManifestData" events (id 0xFFFE) are a provider's own
+            // self-describing manifest blob, not log content. They have no message template, so
+            // they render as a useless "Format=.., PayloadLength=.." field dump. TraceEvent's
+            // parser has already consumed them to decode the real events by the time we get here.
+            if ((int)data.ID == 0xFFFE || data.EventName == "ManifestData") return;
 
             string message = SafeFormat(data);
             var payload = ExtractPayload(data);

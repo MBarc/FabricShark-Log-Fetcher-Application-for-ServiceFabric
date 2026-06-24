@@ -114,8 +114,9 @@ Service-Fabric-Log-Fetcher-Application/
 
 Mirrors the sibling `HealthMonitoring` app's conventions: `net10.0-windows`, self-contained
 `win-x64`, stateless at `InstanceCount = -1`, `HttpListener` with the TLS cert bound by
-`EndpointBindingPolicy`. Runs on **port 8443** so it never collides with the health dashboard
-on 443.
+`EndpointBindingPolicy`. Binds an **internal** port (**8470**) and is reached through the SF
+reverse proxy on the shared LB-facing port - never 443 directly, which would hijack the node's
+shared `0.0.0.0:443` cert (see [Behind the Service Fabric reverse proxy](#behind-the-service-fabric-reverse-proxy)).
 
 ---
 
@@ -150,13 +151,33 @@ behavior means you'd see denials rather than an open door.
 Manual fallback, if the setup step ever can't enable it (check the node's setup log):
 
 ```powershell
-netsh http show sslcert ipport=0.0.0.0:8443
-netsh http delete sslcert ipport=0.0.0.0:8443
-netsh http add sslcert ipport=0.0.0.0:8443 certhash=<hash> appid="{<guid>}" certstorename=My clientcertnegotiation=enable
+netsh http show sslcert ipport=0.0.0.0:8470
+netsh http delete sslcert ipport=0.0.0.0:8470
+netsh http add sslcert ipport=0.0.0.0:8470 certhash=<hash> appid="{<guid>}" certstorename=My clientcertnegotiation=enable
 ```
 
 For purely local one-box testing, `Local.*.xml` sets `RequireClientCert=false`. **Never** ship
 that to a real cluster.
+
+### Unsecured (plain-HTTP) clusters
+
+An *unsecured* Service Fabric cluster (no cluster cert) usually has no TLS server cert on its
+nodes either, so there is nothing for `CertFindValue` to bind. For that case, deploy with
+`-Unsecured`: the deploy script switches the dashboard endpoint to **http** and strips the
+cert binding, and the service follows the endpoint protocol end-to-end (listener, published
+address, and inter-node `/internal/*` fan-out all use http).
+
+```powershell
+.\Build-And-Deploy.ps1 -Unsecured -InstanceCount 1            # build + deploy, plain HTTP
+# or, against an already-built package:
+.\Deploy-ServiceFabricApp.ps1 -Unsecured
+```
+
+This is **dev/isolated-cluster only**. With no TLS there is no client cert on the wire, so the
+mTLS gate is bypassed (`RequireClientCert` is forced `false`) and the `/internal/*` peer routes
+are **unauthenticated** - the dashboard is fully open and traffic (logs, packet captures) is
+**cleartext**. On any cluster you don't fully control, install a (even self-signed) server cert
+on each node and deploy with `-CertFindValue` instead.
 
 ---
 
@@ -188,7 +209,9 @@ Unregister-ServiceFabricApplicationType -ApplicationTypeName FabricSharkType `
 
 ## Using it
 
-1. Browse to `https://<node>:8443/` with a client cert on the allowlist.
+1. Browse to `https://<lb-or-node>:19081/FabricShark/LogFetcher/fabricshark-dashboard` (through
+   the SF reverse proxy - see below) with a client cert on the allowlist. For a direct per-node
+   hit without the proxy, use `https://<node>:8470/`.
 2. **Choose an application** → **select the nodes** (defaults to every node hosting the app) →
    choose **Logs**, **Network**, or **ETL recording** → **Start capture**.
 3. **Logs:** a live event table merged by node/time, with live **display filters** (provider /
@@ -224,7 +247,7 @@ Unregister-ServiceFabricApplicationType -ApplicationTypeName FabricSharkType `
 
 ## Behind the Service Fabric reverse proxy
 
-To reach FabricShark on a shared port instead of `:8443`, front it with the
+To reach FabricShark on a shared port instead of its internal `:8470`, front it with the
 [SF reverse proxy](https://learn.microsoft.com/en-us/azure/service-fabric/service-fabric-reverseproxy-setup)
 (default port **19081**), which routes by a fixed path:
 

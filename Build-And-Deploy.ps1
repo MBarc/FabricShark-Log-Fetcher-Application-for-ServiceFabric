@@ -34,8 +34,12 @@
     Re-deploy whatever is already in FabricShark\pkg\<Configuration> without rebuilding.
 #>
 param(
-    [Parameter(Mandatory = $true)]
-    [string]$CertFindValue,
+    # Subject of the TLS cert SF binds to the dashboard endpoint. Required unless -Unsecured.
+    [string]$CertFindValue = "",
+
+    # Plain-HTTP deployment for an unsecured/isolated dev cluster (no endpoint cert, mTLS gate off,
+    # dashboard open + unencrypted). Forwarded to the deploy script.
+    [switch]$Unsecured,
 
     [string]$ClusterEndpoint = "localhost:19000",
 
@@ -49,6 +53,14 @@ param(
     [string]$AllowedClientCertIssuers = "",
     [string]$ClusterName = "",
 
+    # Reverse-proxy fronting params (forwarded to the deploy script). Set
+    # -ReverseProxyCertThumbprints (or -ReverseProxyCertSubject) to the cluster's
+    # reverseProxyCertificate to trust the SF reverse proxy's forwarded client cert; see the
+    # deploy script's notes and the README's "Behind the Service Fabric reverse proxy" section.
+    [string]$ReverseProxyCertThumbprints = "",
+    [string]$ReverseProxyCertSubject = "",
+    [string]$PublicPathBase = "",
+
     # Optional secured-cluster auth params (forwarded to the deploy script).
     [string]$ServerCertThumbprint,
     [string]$ClientCertThumbprint,
@@ -59,6 +71,11 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+
+if (-not $Unsecured -and -not $CertFindValue) {
+    throw "-CertFindValue is required unless -Unsecured is passed (plain-HTTP dev deployment)."
+}
+
 $scriptDir  = Split-Path -Parent $MyInvocation.MyCommand.Path
 $svcProj    = Join-Path $scriptDir "LogFetcher\LogFetcher.csproj"
 $svcPkgRoot = Join-Path $scriptDir "LogFetcher\PackageRoot"
@@ -118,8 +135,12 @@ $deployArgs = @{
     AllowedClientCertIssuers      = $AllowedClientCertIssuers
     ClusterName                   = $ClusterName
 }
+if ($ReverseProxyCertThumbprints) { $deployArgs.ReverseProxyCertThumbprints = $ReverseProxyCertThumbprints }
+if ($ReverseProxyCertSubject)     { $deployArgs.ReverseProxyCertSubject     = $ReverseProxyCertSubject }
+if ($PublicPathBase)              { $deployArgs.PublicPathBase              = $PublicPathBase }
 if ($ServerCertThumbprint) { $deployArgs.ServerCertThumbprint = $ServerCertThumbprint }
 if ($ClientCertThumbprint) { $deployArgs.ClientCertThumbprint = $ClientCertThumbprint }
 if ($UseAAD)               { $deployArgs.UseAAD = $true }
+if ($Unsecured)            { $deployArgs.Unsecured = $true }
 
 & (Join-Path $scriptDir "Deploy-ServiceFabricApp.ps1") @deployArgs

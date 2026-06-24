@@ -17,7 +17,7 @@ function Log($m) { Write-Output ("[FabricShark Setup] {0} {1}" -f (Get-Date -For
 # Port: prefer the SF-injected endpoint env var, fall back to the manifest default.
 if ($Port -le 0) {
     if ($env:Fabric_Endpoint_ServiceEndpoint) { $Port = [int]$env:Fabric_Endpoint_ServiceEndpoint }
-    else { $Port = 8443 }
+    else { $Port = 8470 }
 }
 $ipport = "0.0.0.0:$Port"
 Log "Ensuring client-cert negotiation on $ipport"

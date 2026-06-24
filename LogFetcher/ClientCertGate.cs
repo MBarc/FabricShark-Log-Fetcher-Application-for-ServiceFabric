@@ -38,19 +38,25 @@ namespace LogFetcher
     /// Note: http.sys must be willing to negotiate a client cert for GetClientCertificate()
     /// to return one. SF's EndpointBindingPolicy binds the server cert but does not enable
     /// client-cert negotiation, so on the node run once:
-    ///   netsh http show sslcert ipport=0.0.0.0:8443
-    ///   netsh http update sslcert ipport=0.0.0.0:8443 certhash=&lt;hash&gt; appid=&lt;guid&gt; clientcertnegotiation=enable
+    ///   netsh http show sslcert ipport=0.0.0.0:8470
+    ///   netsh http update sslcert ipport=0.0.0.0:8470 certhash=&lt;hash&gt; appid=&lt;guid&gt; clientcertnegotiation=enable
     /// (documented in README). Until then the gate denies with "no client certificate".
     /// </summary>
     public sealed class ClientCertGate
     {
         private readonly FabricSharkConfig _config;
         private readonly PeerIdentity _peer;
+        // True when the dashboard endpoint is plain HTTP (unsecured-cluster deploy). There is no
+        // TLS connection to read a client cert from, so neither the human allowlist nor the peer
+        // identity check can run: both authorizations are open. The operator opted into this by
+        // deploying with -Unsecured; it is intended only for isolated/dev clusters.
+        private readonly bool _unsecuredHttp;
 
-        public ClientCertGate(FabricSharkConfig config, PeerIdentity peer)
+        public ClientCertGate(FabricSharkConfig config, PeerIdentity peer, bool unsecuredHttp)
         {
             _config = config;
             _peer = peer;
+            _unsecuredHttp = unsecuredHttp;
         }
 
         /// <summary>
@@ -67,6 +73,11 @@ namespace LogFetcher
             // empty or not); a genuine PeerClient call never sends that header.
             if (context.Request.Headers["X-Client-Certificate"] != null)
                 return AuthResult.Deny("/internal/* is not reachable through the reverse proxy");
+
+            // Unsecured HTTP: no client cert on the wire, so peers cannot prove identity. Cross-node
+            // fan-out is still wanted on a dev cluster, so accept the call unauthenticated.
+            if (_unsecuredHttp)
+                return AuthResult.Allow("peer (unsecured HTTP cluster)", "");
 
             if (!_peer.Enabled)
                 return AuthResult.Deny("inter-node identity cert not available (PeerCertSubject unset or no matching cert); cross-node fan-out disabled");
@@ -89,6 +100,11 @@ namespace LogFetcher
 
         public AuthResult Authorize(HttpListenerContext context)
         {
+            // Plain HTTP has no TLS layer to carry a client cert, so the mTLS gate cannot apply -
+            // the dashboard is open. (RequireClientCert is also forced false at deploy time.)
+            if (_unsecuredHttp)
+                return AuthResult.Allow("anonymous (unsecured HTTP cluster)", "");
+
             if (!_config.RequireClientCert)
                 return AuthResult.Allow("anonymous (client cert not required)", "");
 
